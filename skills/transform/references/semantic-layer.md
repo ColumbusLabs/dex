@@ -62,6 +62,11 @@ Layered so a plan that validates will build:
 dbt cannot parse semantic models without a MetricFlow **time spine**. The engine
 warns when one is missing and defers the parse gate until one exists.
 
+A `cumulative` metric with no `cumulative_type_params.period_agg` is valid to
+both MetricFlow and dbt, but MetricFlow then defaults it to `first`, so a running
+total queried at week or month grain reports each period's first day. The plan
+warns for each one it writes; set `period_agg: last` for a running total.
+
 ## Native Apache Ossie: `semantic ossie define|update|plan`
 
 Pass `--edits-file <path|->` with whole documents whose paths are listed in

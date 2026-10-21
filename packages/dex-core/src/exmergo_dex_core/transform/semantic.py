@@ -221,6 +221,50 @@ def time_spine_warning(
     )
 
 
+def period_agg_warnings(
+    parsed_edits: list[dict[str, Any]],
+    scope: set[DefinitionKey] | None = None,
+) -> list[str]:
+    """Warn for each cumulative metric that leaves ``period_agg`` unset.
+
+    MetricFlow fills a missing ``cumulative_type_params.period_agg`` with
+    ``first``, and the schema and dbt's parser both accept the omission. Queried
+    at a coarser grain than a day, a running total then reports each period's
+    first day rather than its last, so the numbers look plausible and are
+    wrong. Nothing downstream flags it, so the plan does.
+
+    ``scope`` is the set of definitions a ``--definitions-file`` payload named.
+    A spliced file carries every definition it already held, and only the named
+    ones are this change, so the others are not reported.
+    """
+
+    warnings: list[str] = []
+    for parsed in parsed_edits:
+        if not isinstance(parsed, dict):
+            continue
+        for entry in parsed.get("metrics") or []:
+            if not isinstance(entry, dict) or not entry.get("name"):
+                continue
+            name = entry["name"]
+            if str(entry.get("type", "")).lower() != "cumulative":
+                continue
+            if scope is not None and ("metric", name) not in scope:
+                continue
+            params = entry.get("type_params")
+            params = params if isinstance(params, dict) else {}
+            cumulative = params.get("cumulative_type_params")
+            cumulative = cumulative if isinstance(cumulative, dict) else {}
+            if cumulative.get("period_agg"):
+                continue
+            warnings.append(
+                f"metric '{name}' is cumulative with no period_agg; MetricFlow "
+                "defaults to 'first', so at week or month grain it reports each "
+                "period's first day, not its last. Set period_agg: last for a "
+                "running total"
+            )
+    return warnings
+
+
 def check_mode(
     mode: str,
     parsed_edits: Sequence[tuple[str, dict[str, Any]]],

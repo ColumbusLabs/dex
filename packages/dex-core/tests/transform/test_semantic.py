@@ -581,6 +581,70 @@ def test_no_time_spine_warning_when_the_project_has_one(
     assert not any("time spine" in w for w in envelope["warnings"])
 
 
+# --- cumulative metrics and period_agg (#730) --------------------------------
+
+
+def _with_cumulative(cumulative_type_params: str = "") -> str:
+    return (
+        _VALID_SEMANTIC_YAML
+        + (
+            "  - name: running_customers\n"
+            "    label: Running customers\n"
+            "    type: cumulative\n"
+            "    type_params:\n"
+            "      measure: customer_count\n"
+        )
+        + cumulative_type_params
+    )
+
+
+def _define_warnings(tmp_path: Path, capsys, content: str) -> list[str]:
+    payload = _payload_file(tmp_path, content)
+    rc, envelope = _run(
+        [
+            "--repo-root",
+            str(tmp_path),
+            "semantic",
+            "define",
+            "x",
+            "--edits-file",
+            str(payload),
+        ],
+        capsys,
+    )
+    assert rc == 0, envelope
+    return envelope["warnings"]
+
+
+def test_cumulative_metric_without_period_agg_warns(
+    dbt_project_dir: Path, tmp_path: Path, capsys
+):
+    warnings = _define_warnings(tmp_path, capsys, _with_cumulative())
+    assert (
+        "metric 'running_customers' is cumulative with no period_agg; MetricFlow "
+        "defaults to 'first', so at week or month grain it reports each period's "
+        "first day, not its last. Set period_agg: last for a running total"
+    ) in warnings
+    assert not any("'customer_count'" in w and "period_agg" in w for w in warnings)
+
+
+def test_cumulative_metric_with_period_agg_does_not_warn(
+    dbt_project_dir: Path, tmp_path: Path, capsys
+):
+    content = _with_cumulative(
+        "      cumulative_type_params:\n        period_agg: last\n"
+    )
+    warnings = _define_warnings(tmp_path, capsys, content)
+    assert not any("period_agg" in w for w in warnings)
+
+
+def test_non_cumulative_metrics_do_not_warn_about_period_agg(
+    dbt_project_dir: Path, tmp_path: Path, capsys
+):
+    warnings = _define_warnings(tmp_path, capsys, _VALID_SEMANTIC_YAML)
+    assert not any("period_agg" in w for w in warnings)
+
+
 # --- the unchanged class (#109) ----------------------------------------------
 
 
@@ -823,6 +887,48 @@ def test_definition_edit_touches_only_its_own_definition(
         "-    label: Customer count",
         "+    label: Count of customers",
         "-      # counts rows, not distinct ids",
+    ]
+
+
+def test_period_agg_warning_names_only_the_definitions_in_the_payload(
+    dbt_project_dir: Path, tmp_path: Path, capsys
+):
+    """A spliced file still holds the cumulative metric the payload did not name.
+
+    Only a definition the payload names is this change, so an untouched
+    cumulative metric in the same file is not reported, and a named one is.
+    """
+
+    _land_baseline(tmp_path, capsys, _with_cumulative())
+    simple = (
+        "name: customer_count\n"
+        "label: Count of customers\n"
+        "type: simple\n"
+        "type_params:\n"
+        "  measure: customer_count\n"
+    )
+    rc, envelope = _plan_definitions(
+        tmp_path, capsys, [{"kind": "metric", "content": simple}], "simple.json"
+    )
+    assert rc == 0, envelope
+    assert not any("period_agg" in w for w in envelope["warnings"])
+
+    cumulative = (
+        "name: running_customers\n"
+        "label: Running total of customers\n"
+        "type: cumulative\n"
+        "type_params:\n"
+        "  measure: customer_count\n"
+    )
+    rc, envelope = _plan_definitions(
+        tmp_path, capsys, [{"kind": "metric", "content": cumulative}], "cum.json"
+    )
+    assert rc == 0, envelope
+    assert envelope["data"]["updated"] == ["running_customers"]
+    assert [w for w in envelope["warnings"] if "period_agg" in w] == [
+        "metric 'running_customers' is cumulative with no period_agg; MetricFlow "
+        "defaults to 'first', so at week or month grain it reports each period's "
+        "first day, not its last. Set period_agg: last for a running total"
     ]
 
 
